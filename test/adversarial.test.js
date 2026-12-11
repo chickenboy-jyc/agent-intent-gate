@@ -280,8 +280,11 @@ test('GAP-5（已处理）：镜像实现与本仓结论必须一致（防漂移
   const { existsSync } = require('node:fs');
   const path = require('node:path');
 
+  // 注意变量名：这里指「镜像仓库（panyiqi-claw）的根目录」，
+  // 和 panyiqi-claw 侧 mirror-check 的 MIRROR_UPSTREAM（指本仓根目录）方向相反。
+  // 刻意不同名，避免两处混用同一个词表达相反含义。
   const candidates = [
-    process.env.MIRROR_UPSTREAM && path.resolve(process.env.MIRROR_UPSTREAM, 'src/tiger/intent-gate.js'),
+    process.env.MIRROR_SIBLING && path.resolve(process.env.MIRROR_SIBLING, 'src/tiger/intent-gate.js'),
     path.resolve(__dirname, '../../panyiqi-claw/src/tiger/intent-gate.js'),
   ].filter(Boolean);
 
