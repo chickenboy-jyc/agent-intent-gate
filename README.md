@@ -1,7 +1,9 @@
 # agent-intent-gate
 
 > **决定这一轮该不该动手，以及这次凭空新建文件到底有没有被授权。**
-> 零依赖 · 11/11 tests · MIT · Node ≥ 18
+> 零依赖 · 15/15 tests + 5 个已知洞 · MIT · Node ≥ 18
+>
+> **5 个已知洞全部可复现**，清单与修法见 [已知洞](#已知洞五个会-fail-open-的输入)。`npm run adversarial:strict` 现在是 4 红 1 绿。
 
 从一起真实故障里抽出的最小判据：用户连说三次「把这份诊断报告存成 Word 文件」，文件一次都没生成。
 
@@ -59,19 +61,24 @@ skill   : file-write → blocked
 ## 快速开始
 
 ```bash
-npm test
+npm test                    # 15 pass + 5 已知洞（todo）
+npm run adversarial         # 只看对抗用例（同样 5 todo）
+npm run adversarial:strict  # 已知洞真断言：4 红 1 绿
 node src/demo.mjs "把这份诊断报告存成 Word 文件"
 node src/demo.mjs "为什么存成文件会失败？"
+node src/demo.mjs "不要存成 Word 文件"      # ← GAP-1，会看到它被判成授权
 ```
 
 ## 集成
 
 ```js
-import { classifyIntent, isSkillAllowed, isDeliveryAuthorized, planAuthGate } from './src/intent-gate.mjs';
+import { classifyIntent, isSkillAllowed, isDeliveryAuthorized, planAuthGate } from './src/intent-gate.js';
+// CommonJS 用：const { classifyIntent, ... } = require('./src/intent-gate.js');
 
 const intent = classifyIntent(userText);          // { mode, reason, signals }
 
 // 1) 执行前的技能闸门
+//    ⚠️ GAP-3：兜底档 default-execute 现在会走这里被放行，见「已知洞」
 if (!isSkillAllowed(toolName, intent.mode).allowed) {
   return block('这一轮是 ' + intent.mode + '，不会改动环境的技能才放行');
 }
@@ -99,8 +106,33 @@ if (gate.blocked) return block(gate.directive);
 | `default-execute` 兜底档 ≠ 授权凭据 | 兜底表示「什么都没找到」，不能拿来证明「用户让我做」。授权门只认有证据的档位 |
 | 同一技能只拦一次 | 否则用户回了「做吧」也过不去，变成反复追问的死循环 |
 | 覆盖已有文件不归这道门管 | 这道门只管「凭空新建」，避免把「改自己的草稿」也拦死 |
-| 反义疑问宁可判 QUESTION | 命中「要不要/能不能/是不是」时，宁可不动手 |
+| 反义疑问宁可判 QUESTION | 命中「要不要/是不是」时，宁可不动手（**「能不能」目前没实现，见下方 GAP-4**） |
 | 判据要能被自己打红 | 测试含正例与反控（问原因、答非所问、陈述过去），删掉任何一条判据，对应测试必须变红 |
+
+---
+
+## 已知洞：五个会 fail-open 的输入
+
+上面那排「设计取舍」讲的是我踩过的坑。这一节讲的是**我还蹲在里面的坑**——每条都能自己复现，每条都留了红。
+
+```bash
+npm run adversarial         # 五个洞以 todo 形式列出（清单可见，不阻断）
+npm run adversarial:strict  # 真断言：现在 4 红 1 绿，绿的那个是防漂移
+```
+
+| # | 输入 | 现状 | 根因（文件:行） | 修法 | 破坏性 |
+|---|---|---|---|---|---|
+| GAP-1 | `不要存成 Word 文件` | `EXECUTE/artifact-save` → **放行写文件** | `src/intent-gate.js:64` 否定动词表只有 `动手/改/做/写/执行/部署/动/生成`，不含 `存/保存/导出/整理成/转成/输出` | 否定词表补落盘动词，或改成「否定词 + 距离窗口内任意动词」 | 否 |
+| GAP-2 | `可以，但不要生成文件` | 意图门 `QUESTION/explicit-no-execute`，交付门 `★affirmative` → **两道门打架** | `src/intent-gate.js:198` `isAffirmative` 无条件放行，没回头看意图门已判的 `explicit-no-execute` | 交付门先读否定结论，再读点头 | 否 |
+| GAP-3 | `不用了` / `有没有 Word 文件` / 空输入 | 兜底 `default-execute` → `file-write` **全开** | `src/intent-gate.js:144` 兜底判 EXECUTE；`isSkillAllowed` 对 EXECUTE 全开。交付门守住了「兜底≠凭据」，技能门没守住 | 新增 `MODE.UNKNOWN`，技能门对它 fail-closed | **是**，会拦未命中的正常指令，需产品决定 |
+| GAP-4 | `能不能存成 PDF` | `EXECUTE/artifact-save` → **放行**，但 README 写「能不能」要拦住 | `src/intent-gate.js:75` `TRUE_INQUIRY_RE` 里没有「能不能」「可不可以」「会不会」 | 补进真疑问词表 | 否（只是更保守） |
+| GAP-5 | 同一判据两份实现 | `agent-intent-gate` 257 行 / `panyiqi-claw` 178 行，**目前结论一致未漂移** | 抽取时复制而非依赖 | 指定一份为真源，另一份改成依赖或标镜像 | 否 |
+
+**GAP-2 最值得看**：它和「意图门与交付门死锁」是同一个根因换了方向——上次两道门互相否定，这次两道门互相打脸。**用户说「不要生成」，第一道门说别动，第二道门签字放行。**
+
+**GAP-3 是唯一需要产品决策的**：兜底改 fail-closed 会拦住所有没被规则命中的正常指令，等于用兼容性换安全性。想清楚之前，这一条留在红。
+
+这些洞是拿 17 条对抗输入探针跑出来的，不是推演出来的。**修一条，删一个 `todo`。**
 
 ---
 

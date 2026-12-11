@@ -17,3 +17,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Run unit tests
         run: node --test
+      - name: Run adversarial (known gaps, non-blocking)
+        # 已知洞真跑一遍：红了说明洞还在，绿了说明修好了。不阻断合并，但读数必须可见。
+        run: npm run adversarial:strict
+        continue-on-error: true
