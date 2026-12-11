@@ -18,9 +18,21 @@ const MODE = {
   DIAGNOSE: 'DIAGNOSE', // 只读调查：读源码 / 日志 / 数据
   PLAN: 'PLAN',         // 要方案：怎么改、有哪些选择
   EXECUTE: 'EXECUTE',   // 明确让动手：做 / 改 / 存 / 导出 / 部署
+  /**
+   * 兜底档：所有判据都没命中。
+   *
+   * ⚠️ 这一档**不是** EXECUTE。旧实现兜底返回 EXECUTE（GAP-3），
+   * 于是「不用了」「有没有 Word 文件」「（空）」这些都拿到了执行权——
+   * 命令式的门，默认就该是关的，不是开的。
+   *
+   * 但也不直接拦死：降级为「只读 + 元工具放行，产出类技能拦住，并要求澄清」。
+   * 全拦会把没被规则命中的正常指令一起卡死；全放就是旧实现。
+   * 三态（EXECUTE / 其余已知模式 / UNKNOWN）才是正确处理。
+   */
+  UNKNOWN: 'UNKNOWN',
 };
 
-/** 只有 EXECUTE 被授权「改动环境」。其余三种只允许只读与元工具。 */
+/** 只有 EXECUTE 被授权「改动环境」。其余（含 UNKNOWN）只允许只读与元工具。 */
 const AUTHORIZED_MODES = new Set([MODE.EXECUTE]);
 
 const isExecutionAuthorized = (mode) => AUTHORIZED_MODES.has(mode);
@@ -56,6 +68,10 @@ function isSkillAllowed(skillName, mode) {
   if (isExecutionAuthorized(mode)) return { allowed: true, reason: 'authorized' };
   if (META_TOOLS.has(name)) return { allowed: true, reason: 'meta-tool' };
   if (READONLY_SKILLS.has(name)) return { allowed: true, reason: 'readonly' };
+  // ⚠️ GAP-3：兜底档要和「明确说别动手」区分开——
+  // 前者的正确动作是问「你想做什么」，后者的正确动作是「好的，不动手」。
+  // 两者都拦住，但给出的信号不同，调用方才能问对问题。
+  if (mode === MODE.UNKNOWN) return { allowed: false, reason: 'needs-clarification' };
   return { allowed: false, reason: 'needs-authorization' };
 }
 
@@ -134,7 +150,8 @@ const ARTIFACT_SAVE_RE = new RegExp(SAVE_VERB_RE.source + '[^。！？?]{0,12}' 
  */
 function classifyIntent(userText) {
   const text = String(userText == null ? '' : userText).trim();
-  if (!text) return { mode: MODE.EXECUTE, reason: 'empty-input', signals: [] };
+  // ⚠️ 空输入给执行权是这类门最荒诞的错法：什么都没说 = 可以动手？
+  if (!text) return { mode: MODE.UNKNOWN, reason: 'empty-input', signals: [] };
 
   // ① 否定执行：最强信号，压过一切
   if (NO_EXEC_PATTERNS.some((re) => re.test(text))) {
@@ -167,13 +184,19 @@ function classifyIntent(userText) {
     return { mode: MODE.QUESTION, reason: 'question', signals: [] };
   }
 
-  // ⑥ 兜底：向后兼容（注意：兜底 ≠ 授权，见 isDeliveryAuthorized）
-  return { mode: MODE.EXECUTE, reason: 'default-execute', signals: [] };
+  // ⑥ 兜底：UNKNOWN，不是 EXECUTE（GAP-3）
+  //    旧实现兜底给 EXECUTE，于是「不用了」「有没有 Word 文件」都拿到了执行权。
+  //    门这种东西，默认必须是关的；没听懂就降级为只读，并让调用方去问一句。
+  return { mode: MODE.UNKNOWN, reason: 'fallback-unknown', signals: [] };
 }
 
 // ===================== 四、交付授权（凭空新建文件） =====================
 
-/** 有**证据**的执行授权档位。`default-execute` 刻意不在内：它表示「什么都没找到」。 */
+/**
+ * 有**证据**的执行授权档位。
+ * `fallback-unknown` / `empty-input` 刻意不在内：它们表示「什么都没找到」，
+ * 不能拿来证明「用户让我做」。
+ */
 const DELIVERY_AUTH_REASONS = new Set(['explicit-execute', 'artifact-save']);
 
 /** 「动词+量词」/「动词+一下」：最朴素的派活。 */

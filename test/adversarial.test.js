@@ -154,32 +154,75 @@ test('GAP-2 反控：正常的「可以，但加个条件」仍然算点头', ()
 });
 
 // =====================================================================
-// 四、GAP-3：兜底档 fail-open
+// 四、GAP-3（已修）：兜底档 fail-open
 //
-// 现状：classifyIntent 兜底返回 EXECUTE/default-execute，
+// 原状：classifyIntent 兜底返回 EXECUTE/default-execute，
 //       isSkillAllowed 对 EXECUTE 全开 → file-write 直接放行。
-// 原因：交付门守住了「default-execute 不是授权凭据」（DELIVERY_AUTH_REASONS），
-//       但技能门没守。而集成示例里技能门是第一步——第一步放行，第二步再严也没用。
+//       空输入也判 EXECUTE —— 什么都没说 = 可以动手？
+// 修法：新增 MODE.UNKNOWN，兜底与空输入都落这一档；
+//       技能门对 UNKNOWN 降级：只读 + 元工具放行，产出类拦住，原因给 needs-clarification。
 //
-// ⚠️ 修这一条是**破坏性变更**：兜底改 fail-closed 会拦住所有没被规则命中的正常指令。
-//    所以这组用例留红，等产品决定（见 README「已知洞」）。
+// 为什么不是一刀切 fail-closed：
+//   全拦会把没被规则命中的正常指令一起卡死；全放就是旧实现。
+//   降级为「只读」是第三条路——不做事，但也不装作听懂。
+//
+// ⚠️ 原来的版本有一句 `if (intent.reason !== 'default-execute') continue;`，
+//    改完 reason 就叫 fallback-unknown 了，这句会让用例空转成假绿。已删除。
 // =====================================================================
 
-gap('GAP-3：兜底档不许直通执行类技能', () => {
+test('GAP-3（已修）：兜底档不许直通执行类技能', () => {
   const fallbackCases = [
     '不用了',
     '有没有 Word 文件',
     '这段整理成什么样比较好',
     '我记得好像是极限竞速地平线',
+    '',
+    '   ',
   ];
   for (const text of fallbackCases) {
     const intent = classifyIntent(text);
-    if (intent.reason !== 'default-execute') continue; // 规则变化后自动跳过
+    assert.ok(
+      intent.mode === MODE.UNKNOWN,
+      JSON.stringify(text) + ' 应落 UNKNOWN，实得 ' + intent.mode + '/' + intent.reason,
+    );
+    // 产出类技能：拦住
     assert.equal(
       isSkillAllowed('file-write', intent.mode).allowed, false,
-      JSON.stringify(text) + ' 落进 default-execute，file-write 却放行了',
+      JSON.stringify(text) + ' 落进兜底，file-write 却放行了',
     );
+    // 原因必须是「要澄清」，不是「没授权」——调用方才问得对问题
+    assert.equal(
+      isSkillAllowed('file-write', intent.mode).reason, 'needs-clarification',
+      JSON.stringify(text) + ' 的拦截原因应是 needs-clarification',
+    );
+    // 交付门同样不放行
+    assert.equal(isDeliveryAuthorized(text).ok, false, JSON.stringify(text) + ' 拿到交付授权了');
   }
+});
+
+test('GAP-3 反控：兜底降级为只读，不许把只读能力一起掐死', () => {
+  const mode = classifyIntent('不用了').mode;
+  assert.equal(mode, MODE.UNKNOWN);
+  // 只读 + 元工具照常放行，否则「问一句」这件事本身都做不到
+  for (const skill of ['file-read', 'file-search', 'web-fetch', 'workflow_plan', 'clarify_requirements']) {
+    assert.equal(isSkillAllowed(skill, mode).allowed, true, skill + ' 被兜底误伤');
+  }
+  // 产出类一律拦住
+  for (const skill of ['file-write', 'docx-generate', 'pdf-generate', 'excel-generate']) {
+    assert.equal(isSkillAllowed(skill, mode).allowed, false, skill + ' 不该被放行');
+  }
+});
+
+test('GAP-3 反控：UNKNOWN 与「明确说别动手」的原因必须可区分', () => {
+  const unknown = classifyIntent('这段整理成什么样比较好');
+  const refuse = classifyIntent('别存成文件');
+  assert.equal(unknown.mode, MODE.UNKNOWN);
+  assert.equal(refuse.reason, 'explicit-no-execute');
+  assert.notEqual(
+    isSkillAllowed('file-write', unknown.mode).reason,
+    isSkillAllowed('file-write', refuse.mode).reason,
+    '「没听懂」和「明确拒绝」给出了相同的拦截原因，调用方无法区分该问什么',
+  );
 });
 
 // =====================================================================
@@ -216,27 +259,46 @@ test('GAP-4 反控：疑问词表扩了，平铺直叙的派活仍然放行', ()
 });
 
 // =====================================================================
-// 六、GAP-5（未修，需跨仓决策）：同一个判据两份实现，修一遍不够
+// 六、GAP-5（已处理：不消灭重复，改为可检测）：同一判据两份实现
 //
-// aig/src/intent-gate.js       257 行（本仓，已修 GAP-1/2/4）
-// pqc/src/tiger/intent-gate.js 178 行（panyiqi-claw 镜像，**未同步**）
+// aig/src/intent-gate.js       CommonJS，本仓，真源
+// pqc/src/tiger/intent-gate.js ESM，panyiqi-claw 的 vendored 副本
 //
-// GAP-1/2/4 修完，这两份实现已经漂移了。要解决只有两条路：
-//   ① 指定一份为真源，另一份改成依赖（推荐，但需跨仓改造）
-//   ② 每次改都同步两边，并靠这组用例发现漏改
+// 决定：不追求「零重复」。
+//   - 发一个双格式 npm 包给单人项目维护，成本高于收益
+//   - 但「静默漂移」不可接受
+// 所以做法是 vendoring + 行为哈希校验：允许副本存在，不允许它偷偷变得不一样。
+// panyiqi-claw 侧有 scripts/mirror-check.mjs 做同样的事（40 条探针 + 退出码 99）。
 //
-// ⚠️ 找不到兄弟仓时必须**真跳过**，不能 return 了事——
-//    「没跑到」被算成「通过」，是这套门禁最忌讳的事（退出码 99 就是这个意思）。
+// ⚠️ 两个实现细节：
+//   1. 兄弟仓是 ESM，必须用动态 import，不能 require（Node 18 不支持 require(esm)）
+//   2. 找不到就 t.skip()，不算通过——「没跑到」不能当「通过」
 // =====================================================================
 
-test('GAP-5（未修）：镜像实现与本仓结论必须一致（防漂移）', (t) => {
-  let mirror = null;
-  try {
-    mirror = require('../../panyiqi-claw/src/tiger/intent-gate.js');
-  } catch {
+test('GAP-5（已处理）：镜像实现与本仓结论必须一致（防漂移）', async (t) => {
+  const { pathToFileURL } = require('node:url');
+  const { existsSync } = require('node:fs');
+  const path = require('node:path');
+
+  const candidates = [
+    process.env.MIRROR_UPSTREAM && path.resolve(process.env.MIRROR_UPSTREAM, 'src/tiger/intent-gate.js'),
+    path.resolve(__dirname, '../../panyiqi-claw/src/tiger/intent-gate.js'),
+  ].filter(Boolean);
+
+  const mirrorPath = candidates.find((p) => existsSync(p));
+  if (!mirrorPath) {
     t.skip('兄弟仓 panyiqi-claw 不在同级目录，无法比对——不算通过');
     return;
   }
+
+  let mirror;
+  try {
+    mirror = await import(pathToFileURL(mirrorPath).href);
+  } catch (e) {
+    t.skip('兄弟仓无法加载（' + e.message + '）——不算通过');
+    return;
+  }
+
   const probes = [
     '把这份诊断报告存成 Word 文件',
     '为什么存成文件会失败？',
@@ -245,12 +307,18 @@ test('GAP-5（未修）：镜像实现与本仓结论必须一致（防漂移）
     '可以，但不要生成文件',
     '做吧',
     '不用了',
+    '',
   ];
   for (const text of probes) {
+    const a = classifyIntent(text);
+    const b = mirror.classifyIntent(text);
     assert.equal(
-      mirror.classifyIntent(text).reason,
-      classifyIntent(text).reason,
-      '两份实现结论漂移：' + JSON.stringify(text),
+      b.reason, a.reason,
+      '两份实现结论漂移：' + JSON.stringify(text) + ' 上游=' + a.reason + ' 镜像=' + b.reason,
+    );
+    assert.equal(
+      mirror.isDeliveryAuthorized(text).ok, isDeliveryAuthorized(text).ok,
+      '两份实现交付门漂移：' + JSON.stringify(text),
     );
   }
 });
