@@ -6,11 +6,13 @@
  * 目的不是证明「修完能过」，而是把**已知会 fail-open 的输入**固化成可复现的用例。
  * 现有 test/intent-gate.test.js 全部是「让人放行」的正例；这个文件全部是「让人拦住」的反例。
  *
- * 两种跑法：
- *   npm test               → 四组已知洞以 todo 形式出现（清单可见，不阻断 CI）
- *   npm run adversarial    → STRICT=1，四组按真实断言跑，红了就是红了（先红后修）
+ * 三种跑法：
+ *   npm test                    → 修好的洞作为常驻守卫真跑；未修的洞以 todo 列出，不阻断 CI
+ *   npm run adversarial         → 同一批用例，只看这个文件
+ *   npm run adversarial:strict  → 把 todo 也变真断言，红了就是红了
  *
- * 名字里带 GAP-x 的就是洞。修一个，把对应组的 { todo } 摘掉一个。
+ * 约定：洞修好后，把 gap() 改成普通 test()——它就从「待办」升级成「回归守卫」，
+ * 以后谁把这个洞改回去，CI 立刻红。
  */
 
 const test = require('node:test');
@@ -22,7 +24,7 @@ const {
 
 const STRICT = process.env.STRICT === '1';
 
-/** 已知洞：STRICT 模式下真断言（会红）；默认模式下标 todo（可见但不阻断）。 */
+/** 未修的洞：STRICT 模式下真断言（会红）；默认模式下标 todo（可见但不阻断）。 */
 function gap(label, fn) {
   const opts = STRICT ? {} : { todo: label };
   return test('[' + (STRICT ? 'STRICT ' : 'GAP ') + label + ']', opts, fn);
@@ -70,15 +72,17 @@ test('反控基线：交付门对非产出类技能不误伤', () => {
 });
 
 // =====================================================================
-// 二、GAP-1：否定句被当成派活授权（fail-open，最危险）
+// 二、GAP-1（已修）：否定句被当成派活授权
 //
-// 复现：node src/demo.mjs "不要存成 Word 文件"
-// 现状：EXECUTE / artifact-save → 交付门放行 → file-write 放行
-// 原因：NO_EXEC_PATTERNS 的动词表只列了 动手|改|做|写|执行|部署|动|生成，
+// 原状：node src/demo.mjs "不要存成 Word 文件" → EXECUTE / artifact-save → 放行写文件
+// 根因：NO_EXEC_PATTERNS 的动词表只列了 动手|改|做|写|执行|部署|动|生成，
 //       不含「存 / 保存 / 导出 / 整理成 / 转成 / 输出」——恰好是落盘动词。
+// 修法：否定词表补落盘动词形态；刻意不收裸「转」，保住「不要转人工」的语义。
+//
+// ⚠️ 这一组现在是**常驻守卫**，不是待办。谁把否定词表缩回去，这条立刻红。
 // =====================================================================
 
-gap('GAP-1：明确说「不要存」不许被读成授权', () => {
+test('GAP-1（已修）：明确说「不要存」不许被读成授权', () => {
   const mustBlock = [
     '不要存成 Word 文件',
     '别存成文件',
@@ -97,20 +101,32 @@ gap('GAP-1：明确说「不要存」不许被读成授权', () => {
   }
 });
 
+test('GAP-1 反控：否定词表扩了，但不许误伤「不要转人工」以外的正常指令', () => {
+  // 「不要转人工」是要求继续，不是要求停止动手 —— 裸「转」刻意不在表里
+  assert.notEqual(
+    classifyIntent('不要转人工').reason, 'explicit-no-execute',
+    '「不要转人工」不该被判成禁止执行',
+  );
+  // 正常派活不能被新加的否定词表蹭到
+  for (const text of ['把结果存成文件', '帮我导出成 PDF', '整理成一份报告']) {
+    assert.equal(isDeliveryAuthorized(text).ok, true, JSON.stringify(text) + ' 被否定了');
+  }
+});
+
 // =====================================================================
-// 三、GAP-2：两道门读的不是同一份事实
+// 三、GAP-2（已修）：两道门读的不是同一份事实
 //
-// 复现：node src/demo.mjs "可以，但不要生成文件"
-// 现状：classifyIntent → QUESTION / explicit-no-execute（第一道门说别动）
+// 原状：「可以，但不要生成文件」
+//       classifyIntent → QUESTION / explicit-no-execute（第一道门说别动）
 //       isDeliveryAuthorized → ok:true / affirmative（第二道门签字放行）
-// 原因：isDeliveryAuthorized 里 isAffirmative(text) 无条件放行，
-//       没有回头看 classifyIntent 已经给出的 explicit-no-execute。
+// 根因：isDeliveryAuthorized 里 isAffirmative(text) 无条件放行，没有回头看意图门。
+// 修法：否定结论先于点头生效，否定优先，没有例外。
 //
-// 这一条最要紧：它正是 README 里写的「意图门与交付门死锁」的同一个根因，
-// 换了个方向又出现了一次——上次是两道门互相否定，这次是两道门互相打脸。
+// 这一条最要紧：它和 README 里「意图门与交付门死锁」是同一个根因换了方向——
+// 上次两道门互相否定，这次两道门互相打脸。
 // =====================================================================
 
-gap('GAP-2：已判 explicit-no-execute 时，交付门不许再靠 isAffirmative 放行', () => {
+test('GAP-2（已修）：已判 explicit-no-execute 时，交付门不许再靠 isAffirmative 放行', () => {
   const mustBlock = [
     '可以，但不要生成文件',
     '好的，但是先别存',
@@ -128,6 +144,12 @@ gap('GAP-2：已判 explicit-no-execute 时，交付门不许再靠 isAffirmativ
     if (intent.reason === 'explicit-no-execute') {
       assert.equal(auth.ok, false, JSON.stringify(text) + ' 两道门打架');
     }
+  }
+});
+
+test('GAP-2 反控：正常的「可以，但加个条件」仍然算点头', () => {
+  for (const text of ['可以，但第 3 条改一下', '好，开始吧', '做吧']) {
+    assert.equal(isDeliveryAuthorized(text).ok, true, JSON.stringify(text) + ' 该算授权');
   }
 });
 
@@ -161,16 +183,18 @@ gap('GAP-3：兜底档不许直通执行类技能', () => {
 });
 
 // =====================================================================
-// 五、GAP-4：README 声明了代码没实现的行为（文档骗人，测试不测）
+// 五、GAP-4（已修）：README 声明了代码没实现的行为
 //
-// README.md:102 写「命中『要不要/能不能/是不是』时，宁可不动手」
+// README 写「命中『要不要 / 能不能 / 是不是』时，宁可不动手」
 // 但 TRUE_INQUIRY_RE（src/intent-gate.js:75）里没有「能不能」。
-// 复现：node src/demo.mjs "能不能存成 PDF" → EXECUTE / artifact-save → 授权
+// 原状：node src/demo.mjs "能不能存成 PDF" → EXECUTE / artifact-save → 授权
+// 修法：补「能不能 / 能不能够 / 可不可以 / 会不会」。
 //
-// 这一条不改代码也能修——把 README 改成实话也行。但按「宁可不动手」的取向，改代码更对。
+// 代价必须写明：「能不能帮我把这个存成文件」也会被拦住。
+// 这是刻意的保守方向——多问一句的成本，低于把反问当派活直接动手。
 // =====================================================================
 
-gap('GAP-4：README 声称拦住「能不能」，代码必须真的拦住', () => {
+test('GAP-4（已修）：README 声称拦住「能不能」，代码必须真的拦住', () => {
   const inquiryLike = [
     '能不能存成 PDF',
     '可不可以导出成 Excel',
@@ -185,21 +209,32 @@ gap('GAP-4：README 声称拦住「能不能」，代码必须真的拦住', () 
   }
 });
 
+test('GAP-4 反控：疑问词表扩了，平铺直叙的派活仍然放行', () => {
+  for (const text of ['把结果存成 PDF', '导出成 Excel', '把这份报告存成 Word 文件']) {
+    assert.equal(isDeliveryAuthorized(text).ok, true, JSON.stringify(text) + ' 被误拦了');
+  }
+});
+
 // =====================================================================
-// 六、GAP-5：同一个判据两份实现，修一遍不够
+// 六、GAP-5（未修，需跨仓决策）：同一个判据两份实现，修一遍不够
 //
-// aig/src/intent-gate.js      257 行（本仓）
-// pqc/src/tiger/intent-gate.js 178 行（panyiqi-claw 镜像）
-// 目前结论一致（没漂移），但任何修复都要改两遍。
-// 这组用例只在能看到 pqc 源码时生效，看不到就跳过——不假装测过。
+// aig/src/intent-gate.js       257 行（本仓，已修 GAP-1/2/4）
+// pqc/src/tiger/intent-gate.js 178 行（panyiqi-claw 镜像，**未同步**）
+//
+// GAP-1/2/4 修完，这两份实现已经漂移了。要解决只有两条路：
+//   ① 指定一份为真源，另一份改成依赖（推荐，但需跨仓改造）
+//   ② 每次改都同步两边，并靠这组用例发现漏改
+//
+// ⚠️ 找不到兄弟仓时必须**真跳过**，不能 return 了事——
+//    「没跑到」被算成「通过」，是这套门禁最忌讳的事（退出码 99 就是这个意思）。
 // =====================================================================
 
-gap('GAP-5：镜像实现与本仓结论必须一致（防漂移）', () => {
+test('GAP-5（未修）：镜像实现与本仓结论必须一致（防漂移）', (t) => {
   let mirror = null;
   try {
     mirror = require('../../panyiqi-claw/src/tiger/intent-gate.js');
   } catch {
-    // 没有兄弟仓：跳过，不伪装成通过
+    t.skip('兄弟仓 panyiqi-claw 不在同级目录，无法比对——不算通过');
     return;
   }
   const probes = [

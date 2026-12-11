@@ -61,8 +61,28 @@ function isSkillAllowed(skillName, mode) {
 
 // ===================== 三、意图判定 =====================
 
+/**
+ * 否定执行：用户明确说「别动手」。
+ *
+ * ⚠️ 动词表必须覆盖**落盘动词**（GAP-1）。
+ * 旧表只有 动手/改/做/写/执行/部署/动/生成，于是「不要存成 Word 文件」里的
+ * 「存成」躲过否定检测，又被后面的 ARTIFACT_SAVE_RE 命中，判成「授权写文件」——
+ * 把否定句读成了指令，是这类门最坏的错法。
+ *
+ * 刻意**不**收录裸「转」：客服场景里「不要转人工」是要求继续，不是要求停止。
+ * 只收「转成 / 转为」这类落盘形态。
+ */
 const NO_EXEC_PATTERNS = [
-  /(?:先别|不要|别|不用|无需|不必)(?:去)?(?:动手|改|做|写|执行|部署|动|生成)/,
+  new RegExp(
+    '(?:先别|不要|别|不用|无需|不必)(?:去)?(?:' +
+      // 落盘动词（GAP-1 修复）：长词在前，避免「保存成」被裸「保存」抢先
+      '保存成|保存为|保存到|另存为|另存|导出成|导出为|导出到|' +
+      '整理成|输出成|输出为|输出到|转成|转为|写入|写成|做成|' +
+      '存成|存为|存到|保存|导出|存|' +
+      // 原有通用动词
+      '动手|改|做|写|执行|部署|动|生成' +
+      ')',
+  ),
   /(?:只|先)(?:回答我|告诉我|说说|讲讲)/,
 ];
 
@@ -71,8 +91,15 @@ const EXEC_PATTERNS = [
   /(?:执行|开始做|动手|去做|搞定|改好|修好|完成它)/,
 ];
 
-/** 真疑问词：出现即说明用户在问原因/方式，而不是在派活。 */
-const TRUE_INQUIRY_RE = /(为什么|为何|什么|啥|怎么|如何|怎样|哪里|哪个|哪一|是不是|是否|算不算|对不对|有没|要不要)/;
+/**
+ * 真疑问词：出现即说明用户在问原因/方式，而不是在派活。
+ *
+ * ⚠️ README 曾声称拦住「要不要 / 能不能 / 是不是」，但表里没有「能不能」（GAP-4）。
+ * 现已补齐「能不能 / 能不能够 / 可不可以 / 会不会」。
+ * 代价是「能不能帮我把这个存成文件」也会被拦住——**这是刻意的保守方向**：
+ * 多问一句的成本，远低于把「反问」当成「派活」直接动手。
+ */
+const TRUE_INQUIRY_RE = /(为什么|为何|什么|啥|怎么|如何|怎样|哪里|哪个|哪一|是不是|是否|算不算|对不对|有没|要不要|能不能|能不能够|可不可以|会不会)/;
 
 const DIAGNOSE_PATTERNS = [
   /(查一下|查下|排查|诊断|定位|分析|看一下|看看)/,
@@ -194,6 +221,16 @@ function isDeliveryAuthorized(userText) {
   if (!text.trim()) return { ok: false, reason: 'empty-input' };
 
   const intent = classifyIntent(text);
+
+  // ⚠️ GAP-2：否定结论必须先于「点头」生效。
+  // 「可以，但不要生成文件」这种句子，意图门已经判成 explicit-no-execute（第一道门说别动），
+  // 但下面的 isAffirmative 会因为「可以，但……」而签字放行——两道门各读各的事实，互相打脸。
+  // 这正是 README 说的「意图门与交付门死锁」的同一个根因，换了个方向再出现一次。
+  // 所以：先认否定，再认点头。否定优先，没有例外。
+  if (intent.reason === 'explicit-no-execute') {
+    return { ok: false, reason: 'explicit-no-execute' };
+  }
+
   if (DELIVERY_AUTH_REASONS.has(intent.reason)) return { ok: true, reason: intent.reason };
   if (isAffirmative(text)) return { ok: true, reason: 'affirmative' };
   if (CREATION_QUANTIFIER_RE.test(text)) return { ok: true, reason: 'creation-with-quantifier' };

@@ -1,9 +1,9 @@
 # agent-intent-gate
 
 > **决定这一轮该不该动手，以及这次凭空新建文件到底有没有被授权。**
-> 零依赖 · 15/15 tests + 5 个已知洞 · MIT · Node ≥ 18
+> 零依赖 · 23 tests（21 pass / 1 skip / 1 todo）· MIT · Node ≥ 18
 >
-> **5 个已知洞全部可复现**，清单与修法见 [已知洞](#已知洞五个会-fail-open-的输入)。`npm run adversarial:strict` 现在是 4 红 1 绿。
+> **3 个 fail-open 已修并转为常驻守卫，2 个仍开着**（1 个需产品决策，1 个需跨仓改造）。清单见 [已知洞](#已知洞哪些修了哪些还开着)。`npm run adversarial:strict` 现在是 10 绿 1 红 1 跳过。
 
 从一起真实故障里抽出的最小判据：用户连说三次「把这份诊断报告存成 Word 文件」，文件一次都没生成。
 
@@ -61,12 +61,14 @@ skill   : file-write → blocked
 ## 快速开始
 
 ```bash
-npm test                    # 15 pass + 5 已知洞（todo）
-npm run adversarial         # 只看对抗用例（同样 5 todo）
-npm run adversarial:strict  # 已知洞真断言：4 红 1 绿
-node src/demo.mjs "把这份诊断报告存成 Word 文件"
-node src/demo.mjs "为什么存成文件会失败？"
-node src/demo.mjs "不要存成 Word 文件"      # ← GAP-1，会看到它被判成授权
+npm test                    # 21 pass + 1 skip + 1 todo
+npm run adversarial         # 只看对抗用例
+npm run adversarial:strict  # todo 也变真断言：10 绿 / 1 红 / 1 跳过
+node src/demo.mjs "把这份诊断报告存成 Word 文件"   # → EXECUTE / 授权
+node src/demo.mjs "为什么存成文件会失败？"        # → DIAGNOSE / 拒绝
+node src/demo.mjs "不要存成 Word 文件"            # → 拒绝（GAP-1 已修）
+node src/demo.mjs "可以，但不要生成文件"          # → 拒绝（GAP-2 已修）
+node src/demo.mjs "能不能存成 PDF"                # → 拒绝（GAP-4 已修）
 ```
 
 ## 集成
@@ -111,28 +113,35 @@ if (gate.blocked) return block(gate.directive);
 
 ---
 
-## 已知洞：五个会 fail-open 的输入
+## 已知洞：哪些修了，哪些还开着
 
-上面那排「设计取舍」讲的是我踩过的坑。这一节讲的是**我还蹲在里面的坑**——每条都能自己复现，每条都留了红。
+上面那排「设计取舍」讲的是我踩过的坑。这一节讲的是**这套判据自己身上的洞**——每条都能复现，修了的转成常驻守卫，没修的留着红。
 
 ```bash
-npm run adversarial         # 五个洞以 todo 形式列出（清单可见，不阻断）
-npm run adversarial:strict  # 真断言：现在 4 红 1 绿，绿的那个是防漂移
+npm test                    # 修好的洞作为守卫真跑；未修的以 todo 列出，不阻断
+npm run adversarial         # 只看对抗用例
+npm run adversarial:strict  # todo 也变真断言：当前 10 绿 / 1 红 / 1 跳过
 ```
 
-| # | 输入 | 现状 | 根因（文件:行） | 修法 | 破坏性 |
+| # | 输入 | 状态 | 根因（文件:行） | 修法 | 破坏性 |
 |---|---|---|---|---|---|
-| GAP-1 | `不要存成 Word 文件` | `EXECUTE/artifact-save` → **放行写文件** | `src/intent-gate.js:64` 否定动词表只有 `动手/改/做/写/执行/部署/动/生成`，不含 `存/保存/导出/整理成/转成/输出` | 否定词表补落盘动词，或改成「否定词 + 距离窗口内任意动词」 | 否 |
-| GAP-2 | `可以，但不要生成文件` | 意图门 `QUESTION/explicit-no-execute`，交付门 `★affirmative` → **两道门打架** | `src/intent-gate.js:198` `isAffirmative` 无条件放行，没回头看意图门已判的 `explicit-no-execute` | 交付门先读否定结论，再读点头 | 否 |
-| GAP-3 | `不用了` / `有没有 Word 文件` / 空输入 | 兜底 `default-execute` → `file-write` **全开** | `src/intent-gate.js:144` 兜底判 EXECUTE；`isSkillAllowed` 对 EXECUTE 全开。交付门守住了「兜底≠凭据」，技能门没守住 | 新增 `MODE.UNKNOWN`，技能门对它 fail-closed | **是**，会拦未命中的正常指令，需产品决定 |
-| GAP-4 | `能不能存成 PDF` | `EXECUTE/artifact-save` → **放行**，但 README 写「能不能」要拦住 | `src/intent-gate.js:75` `TRUE_INQUIRY_RE` 里没有「能不能」「可不可以」「会不会」 | 补进真疑问词表 | 否（只是更保守） |
-| GAP-5 | 同一判据两份实现 | `agent-intent-gate` 257 行 / `panyiqi-claw` 178 行，**目前结论一致未漂移** | 抽取时复制而非依赖 | 指定一份为真源，另一份改成依赖或标镜像 | 否 |
+| GAP-1 | `不要存成 Word 文件` | ✅ **已修** | `src/intent-gate.js:76` 否定动词表只有 `动手/改/做/写/执行/部署/动/生成`，不含落盘动词 | 否定词表补 `存成/保存为/导出成/整理成/转成/写入/做成` 等形态；刻意不收裸「转」，保住「不要转人工」的语义 | 否 |
+| GAP-2 | `可以，但不要生成文件` | ✅ **已修** | `src/intent-gate.js:212` `isAffirmative` 无条件放行，没回头看意图门已判的 `explicit-no-execute` | 交付门里否定结论先于点名生效，否定优先、无例外 | 否 |
+| GAP-3 | `不用了` / `有没有 Word 文件` / 空输入 | ⛔ **仍开着** | `src/intent-gate.js:158` 兜底判 EXECUTE；`isSkillAllowed` 对 EXECUTE 全开。交付门守住了「兜底≠凭据」，技能门没守住 | 新增 `MODE.UNKNOWN`，技能门对它 fail-closed | **是**，会拦未命中的正常指令，需产品决定 |
+| GAP-4 | `能不能存成 PDF` | ✅ **已修** | `src/intent-gate.js:97` `TRUE_INQUIRY_RE` 里没有「能不能」「可不可以」「会不会」 | 补进真疑问词表 | 否（只是更保守，见下） |
+| GAP-5 | 同一判据两份实现 | ⛔ **仍开着** | `agent-intent-gate` 已修到最新，`panyiqi-claw` 镜像**尚未同步**，两份已漂移 | 指定一份为真源，另一份改成依赖；或每次改动双写并靠这组用例发现漏改 | 否 |
 
-**GAP-2 最值得看**：它和「意图门与交付门死锁」是同一个根因换了方向——上次两道门互相否定，这次两道门互相打脸。**用户说「不要生成」，第一道门说别动，第二道门签字放行。**
+**GAP-2 最值得看**：它和「意图门与交付门死锁」是同一个根因换了方向——上次两道门互相否定，这次两道门互相打脸。**用户说「不要生成」，第一道门说别动，第二道门签字放行。** 修法只有一句：否定结论必须先于点头生效。
 
 **GAP-3 是唯一需要产品决策的**：兜底改 fail-closed 会拦住所有没被规则命中的正常指令，等于用兼容性换安全性。想清楚之前，这一条留在红。
 
-这些洞是拿 17 条对抗输入探针跑出来的，不是推演出来的。**修一条，删一个 `todo`。**
+**GAP-4 的代价要说清**：补了「能不能」之后，`能不能帮我把这个存成文件` 也会被拦住。这是**刻意的保守方向**——多问一句的成本，低于把反问当成派活直接动手。要改成「疑问词 + 请求语气」再放行，得先有真实语料支撑，不凭感觉调。
+
+**GAP-5 的跳过不是通过**：兄弟仓不在同级目录时，用例显示 `SKIP` 而不是绿色。**「没跑到」被算成「通过」，是这套门禁最忌讳的事**——退出码 99 就是这个意思。
+
+这些洞是拿 17 条对抗输入探针跑出来的，不是推演出来的。修好的洞已经转成**常驻守卫**（普通 `test()`，不是 `todo`）——谁把它改回去，CI 立刻红。
+
+**修一条，删一个 `todo`；修完的那条别删，它下次就是你的守卫。**
 
 ---
 
