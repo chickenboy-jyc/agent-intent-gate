@@ -12,25 +12,29 @@ jobs:
         node: [18, 20, 22]
     steps:
       - uses: actions/checkout@v4
-      # GAP-5: the gate is vendored into a sibling repo (ESM side). Pull it in so
+      # GAP-5: the gate is vendored into a sibling repo (ESM side). Clone it so
       # the drift-detection test compares against the real mirror instead of
       # skipping. Without this, drift introduced on THIS side goes unnoticed —
       # the sibling repo's CI only catches drift introduced on the other side.
-      - name: Checkout mirror repo (for drift detection)
-        uses: actions/checkout@v4
-        with:
-          repository: chickenboy-jyc/panyiqi-claw
-          path: panyiqi-claw
+      #
+      # ⚠️ Cloned into $RUNNER_TEMP, deliberately OUTSIDE the workspace.
+      # `node --test` recursively matches `**/test/**/*.js`, so checking the
+      # mirror out inside the workspace makes this project also run the
+      # mirror's own test suite against the wrong root — 60 tests, 4 failures,
+      # all of them `Cannot find module .../src/gates/watchdog.mjs`.
+      # Verified the hard way: the first version of this file did exactly that.
+      - name: Clone mirror repo outside workspace
+        run: git clone --depth 1 https://github.com/chickenboy-jyc/panyiqi-claw.git "$RUNNER_TEMP/panyiqi-claw"
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
       - name: Run unit tests
         run: node --test
         env:
-          MIRROR_SIBLING: ${{ github.workspace }}/panyiqi-claw
+          MIRROR_SIBLING: ${{ runner.temp }}/panyiqi-claw
       - name: Run adversarial (known gaps, non-blocking)
         # 已知洞真跑一遍：红了说明洞还在，绿了说明修好了。不阻断合并，但读数必须可见。
         run: npm run adversarial:strict
         env:
-          MIRROR_SIBLING: ${{ github.workspace }}/panyiqi-claw
+          MIRROR_SIBLING: ${{ runner.temp }}/panyiqi-claw
         continue-on-error: true
